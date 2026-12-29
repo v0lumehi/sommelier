@@ -540,6 +540,9 @@ in the log and is ignored by the projection.
 * `verify/<sha256>`: the clean build, with `state` and `conclusion`.
 * `submission/<sha256>`: the review part writes the states `reviewing`, `review_failed`, `approved` and `landed`.
 
+**ALERT seats.** The hub addresses some alerts to `coordinator` or `brain`. A token of that name gets them. With no
+such token they go to the holder of the role lease, else to the orchestrator, in `to` of the message and of the body.
+
 **ALERT codes.** `REVIEW_ASSIGNED` (to the reviewer), `REVIEW_SHORT` (to the coordinator, once per key, not enough
 eligible members), `REVIEW_ESCALATED` and `REVIEW_DISAGREE` (to the maintainers), `REVIEW_LOCK` (the reviews
 passed but the first lock refuses, to the coordinator).

@@ -38,6 +38,7 @@ use crate::msg::{
 use crate::policy::{Snapshot as PolicySnapshot, Store as PolicyStore};
 use crate::proto::{ConnectParams, Request, parse_request, reply_err, reply_ok};
 use crate::review::hmac_sha256;
+use crate::role::RoleState;
 use crate::roster::{self, Roster};
 use crate::time::{now_ms, rfc3339};
 use crate::tokens::{Member, TokenFile};
@@ -760,11 +761,80 @@ impl Hub {
         crate::role::writers::check_hook(&msg)?;
         check_kind_limit(&self.cfg.limits, msg.kind, &msg.body)?;
         validate(&self.cfg.limits, &msg.topic, &msg.body, &msg.refs)?;
+        self.readdress_alert(&mut msg);
         if !msg.to.is_empty() {
             msg.to = self.check_addressees(msg.to)?;
         }
         let mut st = lock(&self.state);
         self.append(&mut st, msg)
+    }
+
+    /// Who acts on alerts for `seat` when no token has that name: the holder of the role lease, else
+    /// the orchestrator token (the one named `orchestrator`, else the first with the role).
+    fn alert_seat(&self, seat: &str) -> Option<String> {
+        let holder = self
+            .with_store(|s| crate::role::query_row(s.connection(), seat, "global"))
+            .and_then(Result::ok)
+            .flatten()
+            .filter(|r| r.state != RoleState::Vacant)
+            .and_then(|r| r.holder);
+        let t = self.tokens.read().unwrap_or_else(|e| e.into_inner());
+        // A key member can hold a role, but only a token name can be addressed.
+        if let Some(h) = holder
+            && t.get(split_addressee(&h).0).is_some()
+        {
+            return Some(h);
+        }
+        let by_role = || t.members.iter().filter(|m| m.role == Role::Orchestrator);
+        by_role()
+            .find(|m| m.name == "orchestrator")
+            .or_else(|| by_role().next())
+            .map(|m| m.name.clone())
+    }
+
+    /// Modules address alerts to the `coordinator` and `brain` seats. [`Self::check_addressees`]
+    /// refuses a name no token has, which would lose the alert, so such an alert goes to
+    /// [`Self::alert_seat`], both in `to` and in the `to` of the body.
+    fn readdress_alert(&self, msg: &mut Message) {
+        if msg.kind != Kind::Alert {
+            return;
+        }
+        let unseated = |name: &str| {
+            matches!(name, "coordinator" | "brain")
+                && self
+                    .tokens
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(name)
+                    .is_none()
+        };
+        let mut to = Vec::new();
+        for addr in std::mem::take(&mut msg.to) {
+            let name = split_addressee(&addr).0;
+            let addr = if unseated(name) {
+                self.alert_seat(name)
+            } else {
+                Some(addr)
+            };
+            if let Some(addr) = addr
+                && !to.contains(&addr)
+            {
+                to.push(addr);
+            }
+        }
+        if let Ok(mut body) = serde_json::from_str::<Value>(&msg.body)
+            && let Some(name) = body["to"].as_str().filter(|n| unseated(n))
+        {
+            let seat = self.alert_seat(name);
+            if let Some(seat) = &seat
+                && !to.contains(seat)
+            {
+                to.push(seat.clone());
+            }
+            body["to"] = json!(seat.unwrap_or_default());
+            msg.body = body.to_string();
+        }
+        msg.to = to;
     }
 
     pub(crate) fn with_store<R>(&self, f: impl FnOnce(&mut crate::store::Store) -> R) -> Option<R> {
@@ -800,18 +870,12 @@ impl Hub {
         for c in lock(&self.conns).values() {
             online.insert(c.name.clone(), true);
         }
-        let coordinator = {
-            let t = self.tokens.read().unwrap_or_else(|e| e.into_inner());
-            t.members
-                .iter()
-                .find(|m| m.role == Role::Orchestrator)
-                .map(|m| m.name.clone())
-        };
         let mut st = lock(&self.state);
         let snap = st
             .derive
             .compute(&st.roster, &st.claims, &online, &st.last_seen, now_ms);
-        st.derive.tick_alerts(&snap, coordinator.as_deref(), now_ms)
+        // The seat by name: `append_hook_message` finds who holds it.
+        st.derive.tick_alerts(&snap, Some("coordinator"), now_ms)
     }
 
     pub(crate) fn policy_response(&self) -> Value {
@@ -2322,6 +2386,81 @@ mod tests {
             hub.bind_check(&member, &tok, "127.0.0.1".parse().unwrap())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn alerts_for_an_unheld_seat_reach_whoever_acts_on_it() {
+        let alert = |seat: &str, to: &[&str]| Message {
+            id: 0,
+            ts: String::new(),
+            from: "hub".into(),
+            role: Role::Hub,
+            kind: Kind::Alert,
+            topic: "alert/STUCK/t1".into(),
+            body: json!({"v": 1, "code": "STUCK", "to": seat, "text": "stuck"}).to_string(),
+            refs: vec!["state:open".into()],
+            to: to.iter().map(|t| (*t).to_owned()).collect(),
+        };
+        let open = |names: &[(&str, Role)]| {
+            let data = tempfile::tempdir().unwrap();
+            let mut tokens = TokenFile::default();
+            for (name, role) in names {
+                tokens.add(name, *role).unwrap();
+            }
+            tokens.save(&data.path().join("tokens.json")).unwrap();
+            let hub = Hub::open(HubConfig::new(data.path())).unwrap();
+            (data, hub)
+        };
+        let sent = |data: &tempfile::TempDir, hub: &Arc<Hub>, msg: Message| {
+            hub.append_hook_message(msg).unwrap();
+            let log = std::fs::read_to_string(data.path().join("bus.jsonl")).unwrap();
+            let msg: Message = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            let body: Value = serde_json::from_str(&msg.body).unwrap();
+            (msg.to, body["to"].as_str().unwrap().to_owned())
+        };
+        let to = |name: &str| (vec![name.to_owned()], name.to_owned());
+        let orch = Role::Orchestrator;
+
+        // the token named `orchestrator` before any other of the role
+        let (data, hub) = open(&[
+            ("owner", orch),
+            ("orchestrator", orch),
+            ("bob", Role::Member),
+        ]);
+        for seat in ["coordinator", "brain"] {
+            let msg = alert(seat, &[seat]);
+            assert_eq!(sent(&data, &hub, msg), to("orchestrator"));
+        }
+        // named in the body only
+        let msg = alert("coordinator", &[]);
+        assert_eq!(sent(&data, &hub, msg), to("orchestrator"));
+
+        // a role lease wins over the orchestrator
+        let grant = Message {
+            kind: Kind::Fact,
+            topic: "role/coordinator".into(),
+            body: json!({"v": 1, "holder": "bob", "state": "held", "epoch": 1}).to_string(),
+            refs: vec![],
+            ..alert("", &[])
+        };
+        hub.append_hook_message(grant).unwrap();
+        let msg = alert("coordinator", &["coordinator"]);
+        assert_eq!(sent(&data, &hub, msg), to("bob"));
+
+        // no token named `orchestrator`: the role decides
+        let (data, hub) = open(&[("lead", orch)]);
+        let msg = alert("coordinator", &["coordinator"]);
+        assert_eq!(sent(&data, &hub, msg), to("lead"));
+
+        // a real `coordinator` token keeps its alerts
+        let (data, hub) = open(&[("orchestrator", orch), ("coordinator", orch)]);
+        let msg = alert("coordinator", &["coordinator"]);
+        assert_eq!(sent(&data, &hub, msg), to("coordinator"));
+
+        // nobody to send to: the alert is still stored
+        let (data, hub) = open(&[("bob", Role::Member)]);
+        let msg = alert("coordinator", &["coordinator"]);
+        assert_eq!(sent(&data, &hub, msg), (vec![], String::new()));
     }
 
     #[test]
