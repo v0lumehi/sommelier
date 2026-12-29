@@ -251,7 +251,10 @@ When a request could not be parsed far enough to know its op, `reply` is `"?"`.
 * A claim whose holder stays silent longer than the claim timeout (default 60
   minutes) is freed by the hub with a message
   `{"from":"hub","role":"hub","kind":"RELEASE","topic":"issue/186","body":"claim of alice expired, ...","refs":["alice"],"to":["alice"]}`.
-* Claims are rebuilt from the log when the hub restarts, with a fresh timeout.
+* Claims are rebuilt from the log when the hub restarts. The silence of a claim counts from the last
+  message in the log that refreshed it, not from the restart. Heartbeats are not in the log, so every
+  claim has at least a quarter of the timeout left after the start: a holder that is alive sends
+  `heartbeat` or a message on the topic in that time.
 
 ## 6. Limits
 

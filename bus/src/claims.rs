@@ -38,13 +38,14 @@ impl Claims {
             .map(|(t, _)| t)
             .collect();
         if held.len() >= MAX_PER_MEMBER && !self.map.contains_key(topic) {
+            // Only RELEASE frees a claim, READY does not: name the command.
+            let topics: Vec<&str> = held.iter().map(|t| t.as_str()).collect();
             return Err(format!(
-                "CLAIM refused: you already hold {} claims ({}); finish with READY or RELEASE one first",
+                "CLAIM refused: you already hold {} claims ({}). Free one, then claim again: \
+                 sommelier send RELEASE \"done\" --topic {} (READY alone does not free it)",
                 held.len(),
-                held.iter()
-                    .map(|t| t.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                topics.join(", "),
+                topics[0]
             ));
         }
         match self.map.get(topic) {
@@ -101,6 +102,15 @@ impl Claims {
         }
     }
 
+    /// Leaves every claim at least `left_ms` of its `ttl_ms`. For claims replayed at start:
+    /// heartbeats are not in the log, so a holder that is alive needs time to send one.
+    pub fn leave_at_least(&mut self, left_ms: u64, ttl_ms: u64, now_ms: u64) {
+        let floor = now_ms.saturating_sub(ttl_ms.saturating_sub(left_ms));
+        for c in self.map.values_mut() {
+            c.last_seen_ms = c.last_seen_ms.max(floor);
+        }
+    }
+
     /// Claims silent for longer than `ttl_ms`, oldest topic name first.
     pub fn expired(&self, now_ms: u64, ttl_ms: u64) -> Vec<(String, Claim)> {
         self.map
@@ -139,6 +149,19 @@ mod tests {
             refs: vec![],
             to: vec![],
         }
+    }
+
+    #[test]
+    fn full_slots_refusal_names_the_release_command() {
+        let mut c = Claims::default();
+        c.apply(&msg(1, "a", Kind::Claim, "issue/2"), 0);
+        c.apply(&msg(2, "a", Kind::Claim, "issue/1"), 0);
+        let why = c.check_claim("issue/3", "a").unwrap_err();
+        assert!(
+            why.contains("sommelier send RELEASE \"done\" --topic issue/1"),
+            "{why}"
+        );
+        assert!(why.contains("READY alone does not free it"), "{why}");
     }
 
     #[test]

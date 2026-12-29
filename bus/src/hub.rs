@@ -276,7 +276,9 @@ impl State {
         m: &Message,
         now: u64,
     ) {
-        claims.apply(m, now);
+        // The silence of a claim counts from the time of the message, so that a claim replayed
+        // at start keeps its age. A time ahead of the clock counts as now.
+        claims.apply(m, crate::time::parse_ms(&m.ts).unwrap_or(now).min(now));
         roster.apply(m);
         if m.kind == Kind::Hello {
             hello.insert(m.from.clone(), m.body.clone());
@@ -610,7 +612,6 @@ impl Hub {
                             announced = announced.max(version);
                         }
                         keys.apply(&m);
-                        // Claims restored from the log get a fresh timeout from now.
                         State::derive(
                             &mut claims,
                             &mut roster,
@@ -629,6 +630,8 @@ impl Hub {
                 }
             }
         }
+        let ttl = cfg.claim_ttl.as_millis() as u64;
+        claims.leave_at_least(ttl / 4, ttl, now);
         let mut log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -2228,6 +2231,45 @@ async fn connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replayed_claims_keep_their_age() {
+        let data = tempfile::tempdir().unwrap();
+        let now = now_ms();
+        let log: String = [("new", 10), ("old", 50), ("older", 200)]
+            .iter()
+            .enumerate()
+            .map(|(i, (name, minutes))| {
+                let claim = Message {
+                    id: i as u64 + 1,
+                    ts: rfc3339(now - minutes * 60_000),
+                    from: (*name).into(),
+                    role: Role::Member,
+                    kind: Kind::Claim,
+                    topic: format!("issue/{name}"),
+                    body: String::new(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                };
+                serde_json::to_string(&claim).unwrap() + "\n"
+            })
+            .collect();
+        std::fs::write(data.path().join("bus.jsonl"), log).unwrap();
+        let hub = Hub::open(HubConfig::new(data.path())).unwrap();
+        let st = lock(&hub.state);
+        let lapsed = |after_minutes: u64| -> Vec<String> {
+            st.claims
+                .expired(now + after_minutes * 60_000, 60 * 60_000)
+                .into_iter()
+                .map(|(topic, _)| topic)
+                .collect()
+        };
+        // Claims that are old or lapsed keep a quarter of the timeout, for a heartbeat.
+        assert!(lapsed(14).is_empty());
+        assert_eq!(lapsed(16), ["issue/old", "issue/older"]);
+        // A newer claim has what is left of its hour, not a fresh one.
+        assert_eq!(lapsed(51), ["issue/new", "issue/old", "issue/older"]);
+    }
 
     #[test]
     fn startup_announces_offline_publications_once() {
