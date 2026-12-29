@@ -152,6 +152,22 @@ impl TokenFile {
         Ok((token, m.role))
     }
 
+    /// Changes the role of `name`, keeps its token. `false` when it has that role already.
+    pub fn set_role(&mut self, name: &str, role: Role) -> Result<bool, String> {
+        if role == Role::Hub {
+            return Err("the hub role cannot be issued".into());
+        }
+        let name = name.to_ascii_lowercase();
+        let m = self
+            .members
+            .iter_mut()
+            .find(|m| m.name == name)
+            .ok_or_else(|| format!("no token for `{name}`"))?;
+        let changed = m.role != role;
+        m.role = role;
+        Ok(changed)
+    }
+
     pub fn revoke(&mut self, name: &str) -> bool {
         let name = name.to_ascii_lowercase();
         let before = self.members.len();
@@ -249,6 +265,17 @@ mod tests {
         assert!(t.lookup(&tok).is_none());
         assert_eq!(t.lookup(&new).unwrap().name, "alice");
         assert!(t.rotate("nobody").is_err());
+    }
+
+    #[test]
+    fn set_role_keeps_the_token() {
+        let mut t = TokenFile::default();
+        let tok = t.add("alice", Role::Member).unwrap();
+        assert_eq!(t.set_role("Alice", Role::Orchestrator), Ok(true));
+        assert_eq!(t.lookup(&tok).unwrap().role, Role::Orchestrator);
+        assert_eq!(t.set_role("alice", Role::Orchestrator), Ok(false));
+        assert!(t.set_role("alice", Role::Hub).is_err());
+        assert!(t.set_role("nobody", Role::Member).is_err());
     }
 
     #[test]

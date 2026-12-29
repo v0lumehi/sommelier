@@ -83,11 +83,13 @@ $data = "$env:LOCALAPPDATA\sommelier"
 .\target\release\sommelier.exe token add owner --role orchestrator --data $data
 .\target\release\sommelier.exe token add dashboard --role observer --data $data
 .\target\release\sommelier.exe token list --data $data
+.\target\release\sommelier.exe token role alice observer --data $data
 .\target\release\sommelier.exe token revoke alice --data $data
 ```
 
 * `token add` prints the token (`sb_` and 48 hex digits) on stdout and a note on stderr. The default role is `member`. Hand the token over privately (a direct message, never an issue comment or the bus itself).
 * `token list` shows name, role and creation time. The file holds only salted hashes, so a lost token cannot be shown again: `sommelier token rotate NAME` issues a new one with the same role and the old one stops working within seconds.
+* `token role NAME ROLE` changes the role (`orchestrator`, `member` or `observer`) and keeps the token. A running hub closes the open connections of that token the same way as for a revoke, with the reason `role changed`. `sommelier tail` and the dashboard reconnect and have the new role. A dashboard sign in stays valid.
 * `token revoke` removes the entry. A running hub rereads `tokens.json` every 2 seconds and closes every open connection of that token within about 2 more seconds. The client sees `token revoked` and stops.
 * With the hub started `--bind-tokens`, a member's token is bound to the network block it first connects from (an invite shared by accident, or moved to the wrong person, then only works in one place). `sommelier token release NAME...` clears the binding for a name; the next connection of that name binds it again. The hub reads `bindings.json` live, no restart needed.
 

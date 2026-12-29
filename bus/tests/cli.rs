@@ -160,6 +160,41 @@ async fn token_commands_use_the_shared_data_folder() {
     assert!(out.status.success());
     let new = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     assert!(new.starts_with("sb_") && new != token);
+
+    let read = || std::fs::read_to_string(dir.join("tokens.json")).unwrap();
+    let out = run(&["token", "role", "ALICE", "observer"]);
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty(), "no token is printed");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("alice is now observer"));
+    let t = TokenFile::load(&dir.join("tokens.json")).unwrap();
+    assert_eq!(t.lookup(&new).unwrap().role, Role::Observer);
+
+    let before = read();
+    let stamp = || {
+        std::fs::metadata(dir.join("tokens.json"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let written = stamp();
+    let out = run(&["token", "role", "alice", "observer"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already observer, nothing changed"));
+    assert_eq!(stamp(), written, "the same role writes nothing");
+    for (args, want) in [
+        (["token", "role", "alice", "hub"], "unknown role `hub`"),
+        (["token", "role", "alice", "boss"], "unknown role `boss`"),
+        (
+            ["token", "role", "nobody", "member"],
+            "no token for `nobody`",
+        ),
+    ] {
+        let out = run(&args);
+        assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(want), "{err}");
+    }
+    assert_eq!(read(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

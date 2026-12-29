@@ -2206,8 +2206,17 @@ async fn connection(
             _ = check.tick() => {
                 match cred {
                     Cred::Token(token) if !hub.token_valid(member, token) => {
-                        close(&mut sink, CloseCode::Policy, "token revoked".into()).await;
-                        return Err("token revoked".into());
+                        // After a role change the token still works, so the client may come back.
+                        let why = if hub
+                            .check_token(Some(token.clone()))
+                            .is_ok_and(|(m, _)| m.name == member.name)
+                        {
+                            "role changed"
+                        } else {
+                            "token revoked"
+                        };
+                        close(&mut sink, CloseCode::Policy, why.into()).await;
+                        return Err(why.into());
                     }
                     Cred::Key(public) if !hub.key_valid(&member.name, public) => {
                         close(&mut sink, CloseCode::Policy, "key revoked".into()).await;

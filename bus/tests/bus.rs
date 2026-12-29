@@ -553,6 +553,80 @@ async fn revoked_token_is_cut_off() {
     assert!(e.fatal);
 }
 
+/// The reason the hub gives when it closes `c`.
+async fn close_reason(c: &mut Raw) -> String {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while let Some(Ok(f)) = c.ws.next().await {
+            if let WsMsg::Close(Some(f)) = f {
+                return f.reason.as_str().to_owned();
+            }
+        }
+        String::new()
+    })
+    .await
+    .expect("not closed")
+}
+
+#[tokio::test]
+async fn role_change_counts_for_open_connections_and_sessions() {
+    let hub = start(|c| c.token_reload_every = Duration::from_millis(100)).await;
+    let path = hub.dir.join("tokens.json");
+    let set_role = |role| {
+        let mut t = TokenFile::load(&path).unwrap();
+        assert_eq!(t.set_role("alice", role), Ok(true));
+        t.save(&path).unwrap();
+    };
+    let signin = format!(
+        "POST /api/session HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\n\r\n",
+        hub.tokens["alice"]
+    );
+    let (head, _) = http(&hub, &signin).await;
+    let cookie = head
+        .lines()
+        .find_map(|l| l.strip_prefix("Set-Cookie: "))
+        .and_then(|c| c.split(';').next())
+        .expect("session cookie")
+        .to_owned();
+    let session = get("/api/session", &format!("Cookie: {cookie}\r\n"));
+    let mut open = Raw::with_token(&hub, "alice", "").await;
+    let r = hub
+        .send("alice", send_req("TASK", "issue/1", "go", &[]))
+        .await;
+    assert_eq!(r["ok"], false, "{r}");
+
+    // A follower reconnects by itself and keeps reading.
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let opts = hub.opts("alice");
+    let follower = tokio::spawn(async move {
+        client::tail(&opts, ConnectParams::default(), false, |m, _| {
+            seen_tx.send(m.body.clone()).is_ok()
+        })
+        .await
+    });
+    hub.send("bob", send_req("CHAT", "", "before", &[])).await;
+    assert_eq!(seen.recv().await.unwrap(), "before");
+
+    set_role(Role::Orchestrator);
+    assert_eq!(close_reason(&mut open).await, "role changed");
+    let r = hub
+        .send("alice", send_req("TASK", "issue/1", "go", &[]))
+        .await;
+    assert_eq!(r["ok"], true, "{r}");
+    let (_, body) = http(&hub, &session).await;
+    assert!(body.contains("\"role\":\"orchestrator\""), "{body}");
+    let next = tokio::time::timeout(Duration::from_secs(10), seen.recv()).await;
+    assert_eq!(next.expect("follower stopped").unwrap(), "go");
+    follower.abort();
+
+    let mut open = Raw::with_token(&hub, "alice", "").await;
+    set_role(Role::Observer);
+    assert_eq!(close_reason(&mut open).await, "role changed");
+    let r = hub.send("alice", send_req("CHAT", "", "hi", &[])).await;
+    assert_eq!(r["ok"], false, "{r}");
+    let (_, body) = http(&hub, &session).await;
+    assert!(body.contains("\"role\":\"observer\""), "{body}");
+}
+
 #[tokio::test]
 async fn rotated_token_replaces_the_old_one() {
     let mut hub = start(|c| c.token_reload_every = Duration::from_millis(100)).await;

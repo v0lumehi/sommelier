@@ -270,6 +270,7 @@ When a request could not be parsed far enough to know its op, `reply` is `"?"`.
 | code | reason | what to do |
 |------|--------|------------|
 | 1008 policy | `token revoked` | stop, ask the hub owner |
+| 1008 policy | `role changed` | reconnect, the same token now has the new role |
 | 1012 restart | `hub is shutting down` | reconnect with `since=<last id + 1>` |
 | 1013 again | `too slow, reconnect with since=N` | reconnect with that `since` |
 

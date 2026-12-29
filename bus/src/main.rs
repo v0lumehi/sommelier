@@ -27,6 +27,7 @@ HUB OWNER
                [--join on|off] [--join-pow-bits N] [--factory FILE] [--repo OWNER/NAME|URL] [--bind-tokens]
   sommelier token add NAME [--role member|orchestrator|observer] [--data DIR]
   sommelier token rotate NAME [--data DIR]
+  sommelier token role NAME ROLE [--data DIR]
   sommelier token revoke NAME [--data DIR]
   sommelier token list [--data DIR]
   sommelier token release NAME... [--data DIR]
@@ -446,6 +447,10 @@ fn cmd_token(raw: &[String]) -> Result<(), String> {
             t.converted
         );
     }
+    let parse_role = |role_s: &str| {
+        Role::parse_issuable(role_s)
+            .ok_or_else(|| format!("unknown role `{role_s}`: orchestrator, member or observer"))
+    };
     match a
         .pos
         .iter()
@@ -454,10 +459,7 @@ fn cmd_token(raw: &[String]) -> Result<(), String> {
         .as_slice()
     {
         ["add", name] => {
-            let role_s = a.get("role").unwrap_or("member");
-            let role = Role::parse_issuable(role_s).ok_or_else(|| {
-                format!("unknown role `{role_s}`: orchestrator, member or observer")
-            })?;
+            let role = parse_role(a.get("role").unwrap_or("member"))?;
             let token = t.add(name, role)?;
             save(&t)?;
             eprintln!(
@@ -476,6 +478,19 @@ fn cmd_token(raw: &[String]) -> Result<(), String> {
                 name.to_ascii_lowercase()
             );
             println!("{token}");
+        }
+        ["role", name, role_s] => {
+            let role = parse_role(role_s)?;
+            let name = name.to_ascii_lowercase();
+            if t.set_role(&name, role)? {
+                save(&t)?;
+                eprintln!(
+                    "{name} is now {}, the token stays the same, a running hub closes its connections within seconds",
+                    role.as_str()
+                );
+            } else {
+                eprintln!("{name} is already {}, nothing changed", role.as_str());
+            }
         }
         ["revoke", name] => {
             if !t.revoke(name) {
@@ -516,7 +531,7 @@ fn cmd_token(raw: &[String]) -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: sommelier token add NAME [--role R] | rotate NAME | revoke NAME | list | release NAME..."
+                "usage: sommelier token add NAME [--role R] | rotate NAME | role NAME ROLE | revoke NAME | list | release NAME..."
                     .into(),
             );
         }
@@ -1111,7 +1126,7 @@ fn sub_help(cmd: &str) -> Option<String> {
             false,
         ),
         "token" => (
-            "sommelier token add NAME [--role ROLE] | rotate NAME | revoke NAME | list   [--data DIR]",
+            "sommelier token add NAME [--role ROLE] | rotate NAME | role NAME ROLE | revoke NAME | list   [--data DIR]",
             "Hub owner only, works on the token file directly (a running hub picks changes up in 2 s).
   add NAME            prints the new token once on stdout (the file keeps only a
                       salted hash), ROLE is member (default), orchestrator or observer,

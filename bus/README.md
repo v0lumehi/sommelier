@@ -68,6 +68,7 @@ Roles: `orchestrator` (everything, including TASK and releasing other claims), `
 sommelier serve [--listen 127.0.0.1:7300] [--data DIR] [--rate 2] [--burst 30] [--claim-ttl MINUTES] [--max-body BYTES] [--kind-limit KIND=CHARS]... [--quiet]
 sommelier token add NAME [--role member|orchestrator|observer] [--data DIR]
 sommelier token rotate NAME [--data DIR]
+sommelier token role NAME ROLE [--data DIR]
 sommelier token revoke NAME [--data DIR]
 sommelier token list [--data DIR]
 sommelier send KIND [BODY... | -] [--stdin] [--topic T] [--ref R]... [--re ID]... [--to NAME[/WORKER]]...
