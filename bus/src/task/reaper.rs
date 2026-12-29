@@ -43,6 +43,33 @@ pub fn reap_leases_and_offers(
         if !matches!(lease.state.as_str(), "active" | "suspect") {
             continue;
         }
+        let Some(task) = query_task(conn, &lease.task_id)? else {
+            continue;
+        };
+        // A lease left over from before closing ended it: this update ends it, without an alert.
+        if matches!(task.state.as_str(), "closed" | "cancelled") {
+            out.push(Message {
+                id: 0,
+                ts: ts.clone(),
+                from: "hub".into(),
+                role: Role::Hub,
+                kind: Kind::TaskUpdate,
+                topic: format!("task/{}", task.id),
+                body: json!({
+                    "v": 1,
+                    "task": task.id,
+                    "prev": task.state,
+                    "state": task.state,
+                    "attempt": task.attempt,
+                    "by": "hub",
+                    "reason": task.state,
+                })
+                .to_string(),
+                refs: vec!["lease:released".into()],
+                to: Vec::new(),
+            });
+            continue;
+        }
         let silent = now_sec.saturating_sub(lease.heartbeat_at);
         let limit = if lease.supervised {
             timers.dead_supervised_sec
@@ -54,9 +81,6 @@ pub fn reap_leases_and_offers(
         if (silent > limit || expired)
             && now_sec > hub_started_at.saturating_add(timers.restart_grace_sec)
         {
-            let Some(task) = query_task(conn, &lease.task_id)? else {
-                continue;
-            };
             let cp = latest_checkpoint(conn, &lease.task_id, Some(lease.attempt))?
                 .or(latest_checkpoint(conn, &lease.task_id, None)?);
             let mut resume_note = cp
@@ -149,9 +173,6 @@ pub fn reap_leases_and_offers(
                 to: vec!["coordinator".into()],
             });
         } else if silent > timers.suspect_sec && lease.state == "active" {
-            let Some(task) = query_task(conn, &lease.task_id)? else {
-                continue;
-            };
             let update_body = json!({
                 "v": 1,
                 "task": task.id,

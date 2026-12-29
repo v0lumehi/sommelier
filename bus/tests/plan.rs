@@ -202,6 +202,32 @@ fn drain_under_five_minutes_admits_nothing() {
     );
 }
 
+#[test]
+fn a_leftover_lease_of_a_closed_task_is_neither_requeued_nor_alerted() {
+    let now = 1_795_600_000;
+    for end in ["closed", "cancelled"] {
+        let input: PlanStateInput = serde_json::from_value(json!({
+            "tasks": [{
+                "id": "t-old", "title": "t", "kind": "fix", "priority": "normal", "state": end,
+                "track": "", "scope": "src/a.rs", "accepts": [], "min_tier": "", "branch": "",
+                "done_when": "ok", "deps": [], "size": 1.0, "checkpointable": true, "attempt": 1,
+                "max_attempts": 3, "resume_note": "", "exclude_pools_until": {},
+                "created_at": 0, "ready_at": 0, "closed_at": 0, "risk": "normal", "min_trust": 2
+            }],
+            "leases": [{
+                "task_id": "t-old", "attempt": 1, "owner": "w1", "worker": "w1", "machine": "",
+                "class": "codex", "family": null, "pools": [], "granted_at": 0, "heartbeat_at": 0,
+                "expires_at": 0, "est_minutes_p90": 0.0, "est_cost": 0.0, "est_end_at": 0,
+                "state": "active", "supervised": false
+            }]
+        }))
+        .unwrap();
+        let out = plan(&PlanState::from_input(input), &PlanPolicy::default(), now);
+        let actions = serde_json::to_string(&out.actions).unwrap();
+        assert!(!actions.contains("t-old"), "{actions}");
+    }
+}
+
 /// Simple deterministic Fisher-Yates shuffle using xorshift64 so the test needs no extra crates.
 fn shuffle<T>(slice: &mut [T], seed: &mut u64) {
     let mut next_u64 = || {

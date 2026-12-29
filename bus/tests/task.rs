@@ -731,3 +731,111 @@ fn land_with_existing_refuses_an_unknown_id_and_stamps_closed_at() {
     assert_eq!(row.result_ref, "codex/t-land");
     assert_eq!(row.closed_at, 2_000);
 }
+
+#[test]
+fn closing_or_cancelling_a_leased_task_ends_its_lease() {
+    let t0_ms = 1_795_600_000_000u64;
+    let land = json!({"id": "t-end", "existing": true, "state": "closed", "result_ref": "b"});
+    let cancel = json!({"id": "t-end"});
+    for (op, body, end) in [
+        ("task.add", land, "closed"),
+        ("task.cancel", cancel, "cancelled"),
+    ] {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut next_id = 1u64;
+        let mut log = Vec::new();
+        let add = json!({"id": "t-end", "title": "t", "kind": "fix", "scope": "src/a.rs", "done_when": "ok"});
+        for (caller, at, op, body) in [
+            (orch_caller(), t0_ms, "task.add", add),
+            (
+                worker_caller("w1"),
+                t0_ms + 1_000,
+                "task.work",
+                json!({"task": "t-end"}),
+            ),
+            (orch_caller(), t0_ms + 2_000, op, body),
+        ] {
+            let (_, msgs) = make_ctx_emit(caller, &mut store, &mut next_id, at, op, &body).unwrap();
+            log.extend(msgs);
+        }
+
+        // Long after the lease ran out.
+        let later = t0_ms / 1000 + 10_000;
+        let check = |store: &Store| {
+            let leases = query_leases(store.connection()).unwrap();
+            assert_eq!(leases.len(), 1);
+            assert_eq!(
+                (leases[0].state.as_str(), leases[0].end_reason.as_str()),
+                ("released", end)
+            );
+            let task = query_task(store.connection(), "t-end").unwrap().unwrap();
+            assert_eq!(task.state, end);
+            let msgs = reap_leases_and_offers(store.connection(), later, 0, LeaseTimers::default())
+                .unwrap();
+            assert!(msgs.is_empty(), "{msgs:?}");
+        };
+        check(&store);
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus.jsonl");
+        let text: String = log
+            .iter()
+            .map(|m| format!("{}\n", serde_json::to_string(m).unwrap()))
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        let mut replayed = Store::open_in_memory().unwrap();
+        replayed.rebuild_from_log(&path).unwrap();
+        check(&replayed);
+    }
+}
+
+/// A state.db written by an older hub can hold an active lease on a task that is over.
+#[test]
+fn reaper_ends_a_leftover_lease_of_a_closed_task_without_alert() {
+    let t0_ms = 1_795_600_000_000u64;
+    for end in ["closed", "cancelled"] {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut next_id = 1u64;
+        let add = json!({"id": "t-old", "title": "t", "kind": "fix", "scope": "src/a.rs", "done_when": "ok"});
+        make_ctx_emit(
+            orch_caller(),
+            &mut store,
+            &mut next_id,
+            t0_ms,
+            "task.add",
+            &add,
+        )
+        .unwrap();
+        make_ctx_emit(
+            worker_caller("w1"),
+            &mut store,
+            &mut next_id,
+            t0_ms,
+            "task.work",
+            &json!({"task": "t-old"}),
+        )
+        .unwrap();
+        store
+            .connection()
+            .execute("UPDATE TASK SET state = ?1", [end])
+            .unwrap();
+
+        let later = t0_ms / 1000 + 10_000;
+        let msgs =
+            reap_leases_and_offers(store.connection(), later, 0, LeaseTimers::default()).unwrap();
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        assert_eq!(msgs[0].kind, Kind::TaskUpdate);
+        for mut m in msgs {
+            m.id = next_id;
+            next_id += 1;
+            store.apply(&m).unwrap();
+        }
+        let task = query_task(store.connection(), "t-old").unwrap().unwrap();
+        assert_eq!((task.state.as_str(), task.attempt), (end, 1));
+        let leases = query_leases(store.connection()).unwrap();
+        assert_eq!(
+            (leases[0].state.as_str(), leases[0].end_reason.as_str()),
+            ("released", end)
+        );
+    }
+}

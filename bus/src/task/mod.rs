@@ -23,8 +23,8 @@ pub use reaper::{LeaseTimers, reap_leases_and_offers};
 pub use schema::{
     CheckpointRow, LeaseRow, OfferRow, TASK_SCHEMA_SQL, TASK_TABLES, TaskRow, insert_checkpoint_tx,
     latest_checkpoint, next_checkpoint_seq, query_active_lease_for_task, query_checkpoints,
-    query_leases, query_offers, query_task, query_tasks, touch_lease_heartbeat, upsert_lease_tx,
-    upsert_offer_tx, upsert_task_tx,
+    query_leases, query_offers, query_task, query_tasks, release_task_leases,
+    touch_lease_heartbeat, upsert_lease_tx, upsert_offer_tx, upsert_task_tx,
 };
 pub use state::{
     MAX_CHECKPOINT_NOTE_CHARS, TaskState, deps_closed, has_prior_art_verdict, has_required_fields,
@@ -272,6 +272,10 @@ pub fn apply_task_message(tx: &Transaction<'_>, msg: &Message) -> Result<(), Str
                     msg_id: msg.id,
                 };
                 upsert_lease_tx(tx, &lease)?;
+            }
+            // Whoever closed or cancelled the task, its lease is over. This also holds on replay.
+            if matches!(row.state.as_str(), "closed" | "cancelled") {
+                release_task_leases(tx, &task_id, &row.state, msg.id)?;
             }
 
             if let Some(cp_val) = body.get("checkpoint").filter(|v| v.is_object()) {

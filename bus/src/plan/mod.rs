@@ -1341,6 +1341,15 @@ pub fn plan(state: &PlanState, policy: &PlanPolicy, now: u64) -> PlanOutput {
         if !matches!(l.state.as_str(), "active" | "suspect") {
             continue;
         }
+        // A closed or cancelled task holds no lease: never requeue it or alert for it.
+        if state
+            .tasks
+            .get(&l.task_id)
+            .is_some_and(|t| matches!(t.state.as_str(), "closed" | "cancelled"))
+        {
+            released_leases.insert((l.task_id.clone(), l.attempt));
+            continue;
+        }
         let silent = now.saturating_sub(l.heartbeat_at);
         let limit = if l.supervised {
             policy.timers.dead_supervised_sec

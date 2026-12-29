@@ -815,6 +815,22 @@ pub fn next_checkpoint_seq(conn: &Connection, task_id: &str, attempt: u32) -> Re
     Ok(max_seq.map_or(1, |s| (s + 1).max(1) as u32))
 }
 
+/// Ends every lease of a task that is still held, for a task that is closed or cancelled.
+pub fn release_task_leases(
+    conn: &Connection,
+    task_id: &str,
+    end_reason: &str,
+    msg_id: u64,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE LEASE SET state = 'released', end_reason = ?1, msg_id = ?2
+         WHERE task_id = ?3 AND state IN ('active', 'suspect')",
+        params![end_reason, msg_id as i64, task_id],
+    )
+    .map_err(|e| format!("lease release failed: {e}"))?;
+    Ok(())
+}
+
 /// Updates `LEASE.heartbeat_at` (and recovers `suspect` -> `active`) without writing to `bus.jsonl` (section 4.2).
 pub fn touch_lease_heartbeat(
     conn: &Connection,
