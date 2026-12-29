@@ -1387,7 +1387,8 @@ pub fn plan(state: &PlanState, policy: &PlanPolicy, now: u64) -> PlanOutput {
                     "silent_secs": silent,
                 }),
             });
-        } else if silent > policy.timers.suspect_sec && l.state == "active" {
+        } else if l.supervised && silent > policy.timers.suspect_sec && l.state == "active" {
+            // Supervised leases only, as in `task::reaper`.
             actions.push(PlanAction::SuspectLease {
                 task_id: l.task_id.clone(),
                 attempt: l.attempt,

@@ -148,7 +148,9 @@ pub fn reap_leases_and_offers(
                 refs: vec!["state:open".into()],
                 to: vec!["coordinator".into()],
             });
-        } else if silent > timers.suspect_sec && lease.state == "active" {
+        } else if lease.supervised && silent > timers.suspect_sec && lease.state == "active" {
+            // An unsupervised lease is renewed far less often than every `suspect_sec`, so for it
+            // being that late is normal.
             let Some(task) = query_task(conn, &lease.task_id)? else {
                 continue;
             };

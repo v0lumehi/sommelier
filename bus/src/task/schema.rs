@@ -457,6 +457,22 @@ fn fill_orders(conn: &Connection, rows: &mut [TaskRow], only: Option<&str>) -> R
     Ok(())
 }
 
+/// The lease half of a checkpoint that posts nothing.
+pub fn renew_lease(conn: &Connection, row: &LeaseRow) -> Result<(), String> {
+    conn.execute(
+        "UPDATE LEASE SET heartbeat_at = ?1, expires_at = ?2, state = 'active'
+         WHERE task_id = ?3 AND attempt = ?4",
+        params![
+            row.heartbeat_at as i64,
+            row.expires_at as i64,
+            row.task_id,
+            i64::from(row.attempt)
+        ],
+    )
+    .map_err(|e| format!("lease renewal failed: {e}"))?;
+    Ok(())
+}
+
 pub fn upsert_lease_tx(tx: &Transaction<'_>, row: &LeaseRow) -> Result<(), String> {
     let pools_json = serde_json::to_string(&row.pools).map_err(|e| e.to_string())?;
     tx.execute(

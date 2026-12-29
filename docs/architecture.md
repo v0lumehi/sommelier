@@ -171,7 +171,7 @@ pool that is closed or paused. No lease that fails admission. Ties are broken by
 ```mermaid
 flowchart TD
   HB["heartbeat(owner, machine, children[]) every 60s (unlogged)\nupdates LEASE.heartbeat_at & AGENT.pid_alive"] --> Active["Lease Active"]
-  Active -->|"silent > suspect_sec (120s)"| Suspect["Suspect(l)"]
+  Active -->|"supervised and silent > suspect_sec (120s)"| Suspect["Suspect(l)"]
   Active -->|"silent > limit (180s supervised / lease_min*60) & past restart grace"| Lost["Release(l, 'gone') + Alert(LEASE_LOST)"]
   Suspect -->|"silent > limit & past restart grace"| Lost
 

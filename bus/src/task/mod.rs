@@ -23,8 +23,8 @@ pub use reaper::{LeaseTimers, reap_leases_and_offers};
 pub use schema::{
     CheckpointRow, LeaseRow, OfferRow, TASK_SCHEMA_SQL, TASK_TABLES, TaskRow, insert_checkpoint_tx,
     latest_checkpoint, next_checkpoint_seq, query_active_lease_for_task, query_checkpoints,
-    query_leases, query_offers, query_task, query_tasks, touch_lease_heartbeat, upsert_lease_tx,
-    upsert_offer_tx, upsert_task_tx,
+    query_leases, query_offers, query_task, query_tasks, renew_lease, touch_lease_heartbeat,
+    upsert_lease_tx, upsert_offer_tx, upsert_task_tx,
 };
 pub use state::{
     MAX_CHECKPOINT_NOTE_CHARS, TaskState, deps_closed, has_prior_art_verdict, has_required_fields,
@@ -33,6 +33,9 @@ pub use state::{
 };
 
 static HUB_START_SEC: OnceLock<u64> = OnceLock::new();
+
+/// The longest a repeated checkpoint goes without a message.
+const QUIET_CHECKPOINT_SEC: u64 = 6 * 3600;
 
 /// Store projection module for `TASK`, `LEASE`, `OFFER`, and `CHECKPOINT` (section 10.2).
 pub struct TaskModule;
@@ -368,7 +371,26 @@ pub fn build_task_api(
     state.insert("tasks".into(), Value::Array(task_vals));
     state.insert("leases".into(), json!(leases));
     state.insert("offers".into(), json!(offers));
-    state.insert("checkpoints".into(), json!(checkpoints));
+    // A long task has hundreds: send the newest of each attempt, `task.show` has them all. The
+    // newest with a commit stays too, for readers that show the commit of an attempt.
+    let mut newest = BTreeMap::new();
+    let mut newest_sha = BTreeMap::new();
+    for cp in &checkpoints {
+        newest.insert((&cp.task_id, cp.attempt), cp);
+        if !cp.sha.is_empty() {
+            newest_sha.insert((&cp.task_id, cp.attempt), cp);
+        }
+    }
+    let kept: Vec<&CheckpointRow> = checkpoints
+        .iter()
+        .filter(|cp| {
+            let key = (&cp.task_id, cp.attempt);
+            [&newest, &newest_sha]
+                .iter()
+                .any(|m| m.get(&key).is_some_and(|n| n.seq == cp.seq))
+        })
+        .collect();
+    state.insert("checkpoints".into(), json!(kept));
     Ok(())
 }
 
@@ -950,6 +972,23 @@ pub fn on_op(
             } else {
                 task.state.as_str()
             };
+            // A checkpoint that repeats the last one only renews the lease, like a heartbeat. The
+            // log still gets one every `QUIET_CHECKPOINT_SEC`, for a rebuild from it.
+            let repeated = latest_checkpoint(ctx.store.connection(), &id, Some(task.attempt))?
+                .filter(|last| {
+                    next_state == task.state
+                        && last.at >= updated_lease.granted_at
+                        && now_sec.saturating_sub(last.at) < QUIET_CHECKPOINT_SEC
+                        && (&last.note, &last.branch, &last.sha, last.pushed)
+                            == (&cp.note, &cp.branch, &cp.sha, cp.pushed)
+                });
+            if let Some(last) = repeated {
+                renew_lease(ctx.store.connection(), &updated_lease)?;
+                out.insert("seq".into(), json!(last.seq));
+                out.insert("expires_at".into(), json!(updated_lease.expires_at));
+                out.insert("msg_id".into(), json!(last.msg_id));
+                return Ok(out);
+            }
             let msg_id = ctx.emit(Message {
                 id: 0,
                 ts,
@@ -1340,5 +1379,112 @@ pub fn on_op(
             Ok(out)
         }
         other => Err(format!("unknown task op `{other}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::OpCaller;
+    use crate::store::Store;
+
+    fn run(store: &mut Store, at: u64, op: &str, body: Value) -> (Map<String, Value>, usize) {
+        let mut sent = 0;
+        let mut next_id = store.cursor().unwrap();
+        let mut emit = |st: &mut Store, mut msg: Message| -> Result<u64, String> {
+            next_id += 1;
+            sent += 1;
+            msg.id = next_id;
+            msg.ts = crate::time::rfc3339(at * 1000);
+            st.apply(&msg)?;
+            Ok(msg.id)
+        };
+        let caller = OpCaller {
+            name: "w1".into(),
+            role: if op == "task.add" {
+                Role::Orchestrator
+            } else {
+                Role::Member
+            },
+            trust: "owner",
+        };
+        let mut ctx = OpContext::new(caller, store, at * 1000, &mut emit);
+        let out = crate::hooks::on_op(&mut ctx, op, &body).unwrap();
+        (out, sent)
+    }
+
+    /// A store where `w1` holds the unsupervised lease of `t-q`, taken at `t0`.
+    fn leased(t0: u64) -> Store {
+        let mut store = Store::open_in_memory().unwrap();
+        let task = json!({"id": "t-q", "title": "quiet", "kind": "fix", "scope": "src/*", "done_when": "x"});
+        run(&mut store, t0, "task.add", task);
+        run(&mut store, t0, "task.work", json!({"task": "t-q"}));
+        store
+    }
+
+    #[test]
+    fn repeated_checkpoint_renews_the_lease_without_a_message() {
+        let t0 = 1_795_600_000u64;
+        let mut store = leased(t0);
+        let note = |text: &str| json!({"task": "t-q", "note": text});
+        let checkpoint =
+            |store: &mut Store, at, text| run(store, at, "task.checkpoint", note(text));
+
+        let (first, sent) = checkpoint(&mut store, t0 + 10, "still on it");
+        assert_eq!(sent, 1);
+        let timers = LeaseTimers::default();
+        let late = reap_leases_and_offers(store.connection(), t0 + 1000, t0, timers).unwrap();
+        assert!(late.is_empty(), "{late:?}");
+
+        let (again, sent) = checkpoint(&mut store, t0 + 1800, "still on it");
+        assert_eq!(sent, 0);
+        assert_eq!(again["seq"], first["seq"]);
+        assert_eq!(again["msg_id"], first["msg_id"]);
+        let lease = query_active_lease_for_task(store.connection(), "t-q")
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.heartbeat_at, t0 + 1800);
+        assert_eq!(lease.expires_at, t0 + 1800 + 45 * 60);
+        // Past the expiry that the first checkpoint set, the lease still holds.
+        let out = reap_leases_and_offers(store.connection(), t0 + 3000, t0, timers).unwrap();
+        assert!(out.is_empty(), "{out:?}");
+
+        let (_, sent) = checkpoint(&mut store, t0 + 3600, "found the bug");
+        assert_eq!(sent, 1);
+        let later = t0 + 3600 + QUIET_CHECKPOINT_SEC;
+        let (_, sent) = checkpoint(&mut store, later, "found the bug");
+        assert_eq!(sent, 1, "the log gets a sample every 6 h");
+    }
+
+    #[test]
+    fn state_carries_the_newest_checkpoint_of_each_attempt() {
+        let t0 = 1_795_600_000u64;
+        let mut store = leased(t0);
+        for (i, (note, sha)) in [("a", "1111111"), ("b", "2222222"), ("c", ""), ("d", "")]
+            .iter()
+            .enumerate()
+        {
+            let body = json!({"task": "t-q", "note": note, "sha": sha});
+            run(
+                &mut store,
+                t0 + 10 * (i as u64 + 1),
+                "task.checkpoint",
+                body,
+            );
+        }
+        let state = store.api_state(t0 + 100).unwrap();
+        let notes: Vec<&str> = state["checkpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["note"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            notes,
+            ["b", "d"],
+            "the newest, and the newest with a commit"
+        );
+        assert_eq!(state["tasks"][0]["latest_checkpoint"]["note"], "d");
+        assert_eq!(query_checkpoints(store.connection()).unwrap().len(), 4);
     }
 }
