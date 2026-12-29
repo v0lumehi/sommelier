@@ -303,15 +303,20 @@ impl World {
     }
 
     async fn wait_sub(&self, sha: &str, want: &str) {
+        self.wait_sub_any(sha, &[want]).await;
+    }
+
+    /// For a state that the hub leaves by itself: name the next one too, or a slow look misses it.
+    async fn wait_sub_any(&self, sha: &str, want: &[&str]) {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
             let now = self.sub_state(sha);
-            if now.as_deref() == Some(want) {
+            if now.as_deref().is_some_and(|s| want.contains(&s)) {
                 return;
             }
             assert!(
                 Instant::now() < end,
-                "submission {sha} is {now:?}, wanted {want}; alerts: {:?}",
+                "submission {sha} is {now:?}, wanted {want:?}; alerts: {:?}",
                 self.log()
                     .iter()
                     .filter(|m| m.kind == Kind::Alert)
@@ -508,7 +513,7 @@ async fn the_factory_runs_from_join_to_landing_and_the_log_replays() {
     assert_eq!(sent["submission"], sha.as_str());
 
     // 3. The gates pass, the fake run passes.
-    w.wait_sub(&sha, "verified").await;
+    w.wait_sub_any(&sha, &["verified", "reviewing"]).await;
     let gate = w.facts(&format!("gate/{sha}"));
     assert_eq!(
         serde_json::from_str::<Value>(&gate[0].body).unwrap()["passed"],
