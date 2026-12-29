@@ -69,6 +69,7 @@ BACKLOG, WORK & LANDING
   sommelier decline ID --why TEXT | ask --task ID TEXT | offers [--top N]
   sommelier land enqueue REF SHA | next | result BATCH --result R | approve REF SHA | list | sweep [--repo DIR]
   sommelier scan REF [--repo DIR] [--base SHA]
+  sommelier repo check --repo DIR --target REF [--base REF] [--task ID] [--json]
   sommelier run request --sha S | register | result RUN --outcome O | list | sweep --dir DIR
   sommelier metric add FILE | compare [SHA]
 
@@ -1270,6 +1271,14 @@ unless --kind STATUS or --all is given.
         "land" | "scan" => (
             "sommelier land enqueue REF SHA [--task ID] [--priority P] | next [--limit N] [--claim] | result BATCH --result R | approve REF SHA | list [--state S] | sweep [--repo DIR] | sommelier scan REF [--repo DIR] [--base SHA]",
             "Manages the landing queue, batch verification results, held-branch approvals, branch sweep, and licence marker scanning.\n",
+            true,
+        ),
+        "repo" => (
+            "sommelier repo check --repo DIR --target REF [--base REF] [--task ID ...] [--json]",
+            "Says which open orders name files that are gone or renamed in REF, and which delivered branches
+are merged, already in, in conflict or missing. --base is used for orders without a base commit.
+Writes nothing to the clone and does not fetch. Needs git 2.38 or newer.
+Exit 0: nothing to do, 3: findings that need action, 1: error or incomplete, 2: usage.\n",
             true,
         ),
         "run" => (

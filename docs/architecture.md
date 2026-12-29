@@ -310,6 +310,7 @@ New. Every command takes `--json` and follows the exit codes of section 8.4.
 | quota | `quota show`, `quota probe codex\|claude\|gemini`, `quota ingest claude-statusline`, `quota set POOL WINDOW PCT --resets TIME`, `quota hit --vendor V --text-file F [--task ID]`, `quota calibrate`, `quota wait-secs` |
 | scheduler | `plan [--dry] [--explain ID]`, `sim LOG --policy FILE`, `idle`, `pause SCOPE`, `resume SCOPE` |
 | landing | `land enqueue REF SHA`, `land next`, `land result BATCH ...`, `land approve REF SHA`, `land list`, `land sweep --repo DIR`, `scan REF` |
+| repository | `repo check --repo DIR --target REF`: open orders against a local clone, reads only, exit 3 on findings (`bus/docs/OPERATING.md`) |
 | runs | `run request --sha S --secs N --need os=,gpu=`, `run register ...`, `run result RUN ...`, `run list`, `metric add FILE`, `metric compare [SHA]` |
 | exceptions | `alerts [--open] [--code C] [--wait SECS]`, `alert ack ID`, `digest --role R [--wait SECS]` |
 | state | `snapshot`, `replay [--verify]` |

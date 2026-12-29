@@ -251,7 +251,7 @@ pub fn split_csv(list: &str) -> Vec<&str> {
 /// A free-text placeholder a submitter used where a real scope was expected. None of these lock
 /// anything: two tasks both scoped "see brief" must not be treated as conflicting just because the
 /// strings are equal.
-fn placeholder_scope(s: &str) -> bool {
+pub(crate) fn placeholder_scope(s: &str) -> bool {
     matches!(
         s.trim().trim_end_matches('.').to_ascii_lowercase().as_str(),
         "" | "see brief"

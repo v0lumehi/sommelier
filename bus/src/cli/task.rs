@@ -27,14 +27,18 @@ usage:
   orchestrator or a human landing work by hand can mark it done without hand-writing a task.add call.
 ";
 
-struct ParsedArgs {
-    pos: Vec<String>,
+pub(super) struct ParsedArgs {
+    pub(super) pos: Vec<String>,
     vals: HashMap<String, Vec<String>>,
     bools: Vec<String>,
 }
 
 impl ParsedArgs {
-    fn parse(raw: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Result<Self, String> {
+    pub(super) fn parse(
+        raw: &[String],
+        value_flags: &[&str],
+        bool_flags: &[&str],
+    ) -> Result<Self, String> {
         let mut a = Self {
             pos: Vec::new(),
             vals: HashMap::new(),
@@ -72,23 +76,23 @@ impl ParsedArgs {
         Ok(a)
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub(super) fn get(&self, name: &str) -> Option<&str> {
         self.vals
             .get(name)
             .and_then(|v| v.last())
             .map(String::as_str)
     }
 
-    fn all(&self, name: &str) -> Vec<String> {
+    pub(super) fn all(&self, name: &str) -> Vec<String> {
         self.vals.get(name).cloned().unwrap_or_default()
     }
 
-    fn flag(&self, name: &str) -> bool {
+    pub(super) fn flag(&self, name: &str) -> bool {
         self.bools.iter().any(|b| b == name)
     }
 }
 
-fn client_opts(a: &ParsedArgs) -> Result<Opts, String> {
+pub(super) fn client_opts(a: &ParsedArgs) -> Result<Opts, String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let url = a
         .get("url")
@@ -117,7 +121,7 @@ fn client_opts(a: &ParsedArgs) -> Result<Opts, String> {
     Ok(Opts { url, token })
 }
 
-async fn call_op(opts: &Opts, op: &str, body: Value) -> Result<Value, String> {
+pub(super) async fn call_op(opts: &Opts, op: &str, body: Value) -> Result<Value, String> {
     let mut payload = match body {
         Value::Object(m) => m,
         _ => serde_json::Map::new(),

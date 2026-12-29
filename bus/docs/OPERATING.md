@@ -209,6 +209,61 @@ TLS terminates.
   other service: a reverse proxy or tunnel sidecar in the same pod/compose network, `--listen`
   kept on an address the proxy alone can reach, and the data volume mounted nowhere else.
 
+## Checking the orders against the repository
+
+While orders wait, the repository moves on. `repo check` reads the open orders and their briefs from
+the hub (any member token will do) and compares them with a local clone. No model is involved.
+
+```sh
+git -C ~/project fetch
+sommelier repo check --repo ~/project --target origin/main
+```
+
+| Finding | Meaning |
+|---|---|
+| `conflict` | The delivered commit or the branch of the order does not merge into the target. |
+| `gone`, `renamed` | A path of the scope or of the brief is not in the target any more. |
+| `missing` | The base commit, or a delivered commit, is not in the clone. |
+| `merged`, `same_change` | The target already has the change: the commit, or (cherry-picked, squashed) its content. |
+| `unknown` | git cannot judge the commit, for example without a common history. |
+| `touched`, `applies` | For information: commits changed the scope since the base; a delivery merges cleanly. |
+
+Exit code 0: nothing to do (`touched` and `applies` count as nothing). 3: something needs a look.
+1: the check failed, or a brief could not be read and nothing else needs a look (never read this as
+all fine). 2: wrong usage.
+
+`--json` prints one object, also for errors. An error is `{ok: false, code, reason}`. A report is
+`{ok, code, target: {ref, sha}, orders, shallow, findings, counts, notes}`, where `ok` is false when
+the check is incomplete. Each finding has `kind`, `action`, `task`, `state`, `source` (`scope`,
+`brief`, `base` or `result`), `path`, `moved_to`, `sha`, `files`, `commits` and `detail`; what does
+not apply is null or empty.
+
+In a crontab, which mails whatever a job prints (set `SOMMELIER_URL` too when the hub is on another
+machine):
+
+```sh
+*/30 * * * * git -C $HOME/project fetch -q; SOMMELIER_TOKEN_FILE=$HOME/.sommelier-token sommelier repo check --repo $HOME/project --target origin/main >$HOME/repo-check.txt 2>&1 || cat $HOME/repo-check.txt
+```
+
+Good to know:
+
+* Needs git 2.38 or newer. The clone is only read, nothing of it runs (no hooks, filters, diff or
+  merge drivers) and nothing is fetched. The comparing happens in a temporary repository that borrows
+  the clone's objects. A killed or interrupted run can leave that folder (`sommelier-repo-*`,
+  readable by you only) in the temp directory.
+* Results are those of your last fetch. An order that was sent back is judged by its branch, not by
+  the result it delivered before.
+* Briefs are checked only for orders with a base commit, or with `--base REF`. Only paths written
+  from the repository root that the base had are reported, so examples and new files stay quiet, and
+  a path that was already gone at the base is not seen.
+* A scope path that never existed is not reported: it looks like a file the order is to create.
+* A delivered commit that was merged and reverted later still reads as `merged`. A squash of several
+  commits whose lines changed afterwards reads as `conflict`.
+* Because merge drivers from `.gitattributes` are not used, `conflict` can name a file that such a
+  driver would merge.
+* A shallow clone has cut history: counts are low and merged work may not show (the report says
+  so). A bare clone works. A partial clone that lacks objects can end in an error.
+
 ## The high availability witness
 
 With a standby hub (`sommelier standby`), a witness decides which hub is primary. It is a small HTTP

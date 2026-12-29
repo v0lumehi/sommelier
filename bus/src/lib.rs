@@ -39,6 +39,7 @@ pub mod policy;
 pub mod proto;
 pub mod quota;
 pub mod regress;
+pub mod repo;
 pub mod report;
 pub mod review;
 pub mod role;

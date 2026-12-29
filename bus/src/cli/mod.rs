@@ -18,6 +18,7 @@ pub mod plain;
 pub mod plan;
 pub mod promote;
 pub mod quota;
+pub mod repo;
 pub mod review;
 pub mod role;
 pub mod run;
@@ -66,6 +67,7 @@ pub async fn dispatch(cmd: &str, args: &[String]) -> Option<Result<ExitCode, Str
         "test" => Some(test::run(args).await),
         "feature" => Some(feature::run(args).await),
         "standing" => Some(standing::run(args).await),
+        "repo" => Some(repo::run(args).await),
         _ => None,
     }
 }
